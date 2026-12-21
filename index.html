@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101826">
+<meta name="description" content="股票分析：觀察清單每日收盤後更新技術面、法人籌碼、基本面，附 Claude 的買賣判斷與參考價位。">
+<title>股票分析</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" href="icons/favicon-32.png" sizes="32x32">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="股票分析">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<style>
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+:root{
+  --bg:#f3f5f8; --surface:#fff; --surface-2:#eef1f5; --ink:#141b26; --muted:#5d6878; --line:#dfe4ea;
+  --brand:#1d4f91; --brand-soft:#e3ecf8;
+  --up:#d12f2f; --up-soft:#fce8e8; --down:#13894a; --down-soft:#e2f4ea; --flat:#6b7685;
+  --buy:#c4302b; --hold:#2a6fb5; --wait:#8a6d1c; --sell:#13894a;
+  --warn:#a5650a; --warn-soft:#fbf0dc;
+  --hd:#101826; --hd-ink:#f2f5f9; --hd-muted:#9aa7b8;
+  --shadow:0 1px 2px rgba(15,30,60,.05),0 6px 16px rgba(15,30,60,.06);
+  --f:-apple-system,BlinkMacSystemFont,"PingFang TC","Noto Sans TC","Microsoft JhengHei",system-ui,sans-serif;
+  --fn:ui-rounded,"SF Pro Rounded",-apple-system,system-ui,sans-serif;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#0b111a; --surface:#141c28; --surface-2:#1b2533; --ink:#e7ecf3; --muted:#97a3b4; --line:#263142;
+  --brand:#7fb0ee; --brand-soft:#1a2a40;
+  --up:#ff6b63; --up-soft:#3a1d1e; --down:#4fcf8a; --down-soft:#15301f; --flat:#8d98a8;
+  --buy:#ff7a6e; --hold:#7fb0ee; --wait:#e2c36a; --sell:#4fcf8a;
+  --warn:#e8b35d; --warn-soft:#33291a;
+  --hd:#0b111a; --shadow:0 1px 2px rgba(0,0,0,.4); color-scheme:dark}}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font-family:var(--f);-webkit-text-size-adjust:100%;-webkit-tap-highlight-color:transparent;line-height:1.5}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+a{color:var(--brand)}
+.num{font-family:var(--fn);font-variant-numeric:tabular-nums}
+.up{color:var(--up)} .down{color:var(--down)} .flat{color:var(--flat)}
+
+header{background:var(--hd);color:var(--hd-ink);padding:calc(env(safe-area-inset-top,0px) + 14px) 16px 14px;position:sticky;top:0;z-index:5}
+.hd-row{display:flex;align-items:center;gap:10px;max-width:760px;margin:0 auto}
+.hd-row h1{font-size:1.25rem;margin:0;flex:1;letter-spacing:.02em}
+.hd-back{background:rgba(255,255,255,.1);border:0;border-radius:10px;padding:6px 12px;color:var(--hd-ink)}
+.hd-sub{max-width:760px;margin:4px auto 0;font-size:.8rem;color:var(--hd-muted)}
+.mkt{display:flex;gap:8px;max-width:760px;margin:10px auto 0}
+.mkt>div{flex:1;background:rgba(255,255,255,.07);border-radius:10px;padding:6px 10px;font-size:.78rem;color:var(--hd-muted)}
+.mkt b{display:block;font-size:1rem;color:var(--hd-ink)}
+.mkt .up{color:#ff8a82}.mkt .down{color:#5fd897}
+
+main{max-width:760px;margin:0 auto;padding:12px 12px calc(env(safe-area-inset-bottom,0px) + 28px)}
+.card{background:var(--surface);border-radius:16px;box-shadow:var(--shadow);margin-bottom:12px;overflow:hidden}
+.pad{padding:14px 16px}
+
+.row{display:flex;align-items:center;gap:12px;padding:14px 16px;border:0;background:none;width:100%;text-align:left}
+.row .nm{flex:1;min-width:0}
+.row .nm b{font-size:1.08rem}
+.row .nm small{color:var(--muted);margin-left:6px;font-size:.8rem}
+.row .px{text-align:right}
+.row .px b{font-size:1.15rem;display:block}
+.row .px small{font-size:.82rem}
+.sum{padding:0 16px 14px;font-size:.88rem;color:var(--muted);display:flex;gap:10px;align-items:flex-start}
+.sum p{margin:0;flex:1}
+.badge{display:inline-block;border-radius:999px;padding:2px 10px;font-size:.8rem;font-weight:700;white-space:nowrap;color:#fff;background:var(--flat)}
+.b-buy{background:var(--buy)} .b-hold{background:var(--hold)} .b-wait{background:var(--wait)} .b-sell{background:var(--sell)}
+:root .b-wait{color:#fff}
+@media (prefers-color-scheme:dark){.badge{color:#0b111a}}
+.meter{height:6px;border-radius:3px;background:var(--surface-2);position:relative;margin-top:6px;width:84px;margin-left:auto}
+.meter i{position:absolute;top:-2px;width:10px;height:10px;border-radius:50%;background:var(--ink);transform:translateX(-50%)}
+.meter:before{content:"";position:absolute;left:50%;top:0;bottom:0;width:1px;background:var(--line)}
+.mine{font-size:.8rem;padding:6px 16px;background:var(--surface-2);display:flex;justify-content:space-between}
+
+h2{font-size:1rem;margin:0 0 10px;display:flex;align-items:center;gap:8px}
+h2 small{font-weight:400;color:var(--muted);font-size:.78rem;margin-left:auto}
+.verdict{border-left:4px solid var(--flat)}
+.verdict.v-buy{border-color:var(--buy)} .verdict.v-hold{border-color:var(--hold)} .verdict.v-wait{border-color:var(--wait)} .verdict.v-sell{border-color:var(--sell)}
+.verdict .act{font-size:1.35rem;font-weight:800;margin:0 0 6px}
+.verdict p{margin:0 0 8px}
+.plan{display:grid;grid-template-columns:auto 1fr;gap:6px 12px;margin:10px 0 4px;font-size:.92rem}
+.plan dt{color:var(--muted);white-space:nowrap}
+.plan dd{margin:0}
+.note{font-size:.8rem;color:var(--muted)}
+.warn{background:var(--warn-soft);color:var(--warn);border-radius:10px;padding:8px 12px;font-size:.85rem;margin-top:8px}
+.kv{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px}
+.kv div{background:var(--surface-2);border-radius:10px;padding:8px 10px}
+.kv span{display:block;font-size:.75rem;color:var(--muted)}
+.kv b{font-size:1rem}
+.reasons{list-style:none;margin:0;padding:0;font-size:.9rem}
+.reasons li{display:flex;gap:10px;padding:5px 0;border-bottom:1px solid var(--line)}
+.reasons li:last-child{border:0}
+.reasons .p{width:28px;text-align:right;font-weight:700;flex:none}
+.chart{width:100%;display:block}
+.chart text{font-size:10px;fill:var(--muted);font-family:var(--fn)}
+.legend{display:flex;gap:12px;font-size:.75rem;color:var(--muted);flex-wrap:wrap;margin-top:4px}
+.legend i{display:inline-block;width:12px;height:3px;border-radius:2px;vertical-align:middle;margin-right:4px}
+.seg{display:flex;gap:6px;margin-bottom:8px}
+.seg button{border:1px solid var(--line);background:none;border-radius:8px;padding:3px 10px;font-size:.8rem}
+.seg button.on{background:var(--brand);border-color:var(--brand);color:#fff}
+.hold{display:flex;gap:8px;flex-wrap:wrap;align-items:end}
+.hold label{font-size:.78rem;color:var(--muted);flex:1;min-width:110px}
+.hold input{display:block;width:100%;margin-top:2px;padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:var(--surface-2);font-family:var(--fn)}
+.hold button{padding:8px 14px;border-radius:10px;border:0;background:var(--brand);color:#fff}
+.hold button.ghost{background:var(--surface-2);color:var(--ink)}
+.pl{margin-top:10px;font-size:.95rem}
+table.inst{width:100%;border-collapse:collapse;font-size:.85rem}
+table.inst td,table.inst th{padding:4px 6px;text-align:right;border-bottom:1px solid var(--line)}
+table.inst th{color:var(--muted);font-weight:400}
+table.inst td:first-child,table.inst th:first-child{text-align:left}
+footer{font-size:.75rem;color:var(--muted);text-align:center;padding:4px 16px 0;max-width:760px;margin:0 auto}
+.empty{padding:40px 20px;text-align:center;color:var(--muted)}
+.overview p{margin:0 0 6px;font-size:.92rem}
+.toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 18px);transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:8px 14px;border-radius:999px;font-size:.85rem;z-index:20}
+</style>
+</head>
+<body>
+<header>
+  <div class="hd-row">
+    <button class="hd-back" id="back" hidden>‹ 清單</button>
+    <h1 id="title">股票分析</h1>
+  </div>
+  <div class="hd-sub" id="sub">載入中…</div>
+  <div class="mkt" id="mkt"></div>
+</header>
+<main id="main"><div class="empty">載入中…</div></main>
+<footer>
+  資料來源：臺灣證券交易所、證券櫃檯買賣中心公開資訊，依<a href="https://data.gov.tw/license" target="_blank" rel="noopener">政府資料開放授權條款－第 1 版</a>使用；每個交易日收盤後更新，非即時報價。<br>
+  判斷由 Claude 依公開資料與技術指標做出，僅供參考，不構成投資建議；投資有風險，請自行判斷並控制部位。
+</footer>
+<div class="toast" id="toast" hidden></div>
+<script src="app.js?v=1.0.0"></script>
+</body>
+</html>

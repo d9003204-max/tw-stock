@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0c1a33"/>
+      <stop offset="1" stop-color="#1d3f7a"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.68" cy="0.34" r="0.42">
+      <stop offset="0" stop-color="#ffd36b" stop-opacity=".35"/>
+      <stop offset="1" stop-color="#ffd36b" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="red" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ff6a5c"/><stop offset="1" stop-color="#d9302a"/>
+    </linearGradient>
+    <linearGradient id="grn" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3fd98a"/><stop offset="1" stop-color="#139455"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <rect width="512" height="512" fill="url(#glow)"/>
+  <g transform="translate(256 256) scale(1.16) translate(-262 -238)">
+  <!-- 淡格線 -->
+  <g stroke="#ffffff" stroke-opacity=".07" stroke-width="3">
+    <line x1="64" y1="176" x2="448" y2="176"/><line x1="64" y1="256" x2="448" y2="256"/><line x1="64" y1="336" x2="448" y2="336"/>
+  </g>
+  <!-- K 棒：綠跌、紅漲 -->
+  <g stroke-linecap="round">
+    <line x1="132" y1="262" x2="132" y2="378" stroke="#2bc27a" stroke-width="10"/>
+    <rect x="108" y="282" width="48" height="70" rx="8" fill="url(#grn)"/>
+    <line x1="212" y1="232" x2="212" y2="350" stroke="#f0473d" stroke-width="10"/>
+    <rect x="188" y="252" width="48" height="76" rx="8" fill="url(#red)"/>
+    <line x1="292" y1="188" x2="292" y2="306" stroke="#f0473d" stroke-width="10"/>
+    <rect x="268" y="206" width="48" height="78" rx="8" fill="url(#red)"/>
+  </g>
+  <!-- 均線 -->
+  <path d="M96 340 C150 318 176 300 212 290 S276 252 300 240 S352 178 372 168" fill="none" stroke="#ffc93c" stroke-width="13" stroke-linecap="round"/>
+  <!-- 買賣點準星 -->
+  <g stroke="#ffffff" stroke-width="12" stroke-linecap="round" fill="none">
+    <circle cx="372" cy="168" r="52"/>
+    <line x1="372" y1="98" x2="372" y2="124"/><line x1="372" y1="212" x2="372" y2="238"/>
+    <line x1="302" y1="168" x2="328" y2="168"/><line x1="416" y1="168" x2="442" y2="168"/>
+  </g>
+  <circle cx="372" cy="168" r="17" fill="#ffc93c"/>
+  </g>
+</svg>
