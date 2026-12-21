@@ -49,10 +49,12 @@ a{color:var(--brand)}
 .num{font-family:var(--fn);font-variant-numeric:tabular-nums}
 .up{color:var(--up)} .down{color:var(--down)} .flat{color:var(--flat)}
 
-header{background:var(--hd);color:var(--hd-ink);padding:calc(env(safe-area-inset-top,0px) + 14px) 16px 14px;position:sticky;top:0;z-index:5}
-.hd-row{display:flex;align-items:center;gap:.6rem;max-width:760px;margin:0 auto;flex-wrap:wrap}
-.hd-row h1{font-size:1.25rem;margin:0;flex:1 1 8rem;min-width:0;letter-spacing:.02em;line-height:1.3}
-.hd-back{background:rgba(255,255,255,.1);border:0;border-radius:.6rem;padding:.35rem .75rem;color:var(--hd-ink)}
+header{background:var(--hd);color:var(--hd-ink);padding:calc(env(safe-area-inset-top,0px) + .7rem) 1rem .6rem;position:sticky;top:0;z-index:5}
+.hd-ext{background:var(--hd);color:var(--hd-ink);padding:0 1rem .9rem}
+.hd-row{display:flex;align-items:center;gap:.6rem;max-width:760px;margin:0 auto}
+.hd-row h1{font-size:1.25rem;margin:0;flex:1 1 0;min-width:0;letter-spacing:.02em;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hd-tools{max-width:760px;margin:0 auto .4rem;display:flex;justify-content:flex-start}
+.hd-back{flex:none;white-space:nowrap;background:rgba(255,255,255,.1);border:0;border-radius:.6rem;padding:.35rem .75rem;color:var(--hd-ink)}
 .fs{display:flex;background:rgba(255,255,255,.1);border-radius:.6rem;padding:.15rem;flex:none}
 .fs button{border:0;background:none;color:var(--hd-muted);padding:.2rem .45rem;border-radius:.45rem;line-height:1.2;font-weight:700;min-width:1.9rem}
 .fs button.on{background:rgba(255,255,255,.9);color:#101826}
@@ -130,6 +132,21 @@ table.inst td:first-child,table.inst th:first-child{text-align:left}
 footer{font-size:.75rem;color:var(--muted);text-align:center;padding:.25rem 1rem 0;max-width:760px;margin:0 auto}
 .empty{padding:40px 20px;text-align:center;color:var(--muted)}
 .overview p{margin:0 0 6px;font-size:.92rem}
+.search .sbox{position:relative}
+.search input{width:100%;padding:.65rem .8rem;border-radius:.7rem;border:1px solid var(--line);background:var(--surface-2);font-size:1.05rem;-webkit-appearance:none}
+.search input:focus{outline:2px solid var(--brand);outline-offset:0}
+.sugg{margin-top:.4rem;border:1px solid var(--line);border-radius:.7rem;overflow:hidden}
+.sg{display:flex;align-items:baseline;flex-wrap:wrap;gap:.1rem .5rem;width:100%;padding:.6rem .75rem;border:0;border-bottom:1px solid var(--line);background:var(--surface);text-align:left}
+.sg:last-child{border-bottom:0}
+.sg small{color:var(--muted);font-size:.78rem}
+.sg span.num:last-child{margin-left:auto;font-weight:700}
+.sg:active{background:var(--surface-2)}
+.chips{display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.6rem;align-items:center}
+.chip{border:1px solid var(--line);background:var(--surface-2);border-radius:999px;padding:.2rem .7rem;font-size:.85rem}
+.btn{display:inline-block;margin-top:.6rem;padding:.6rem 1rem;border-radius:.7rem;border:0;background:var(--brand);color:#fff;text-decoration:none;font-weight:700;text-align:center;max-width:100%}
+@media (prefers-color-scheme:dark){.btn{color:#0b111a}}
+.bar{height:.4rem;background:var(--surface-2);border-radius:.2rem;overflow:hidden;margin-top:.6rem}
+.bar i{display:block;height:100%;background:var(--brand);transition:width .3s}
 .toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 18px);transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:.5rem .9rem;max-width:90vw;border-radius:999px;font-size:.85rem;z-index:20}
 </style>
 </head>
@@ -138,17 +155,22 @@ footer{font-size:.75rem;color:var(--muted);text-align:center;padding:.25rem 1rem
   <div class="hd-row">
     <button class="hd-back" id="back" hidden>‹ 清單</button>
     <h1 id="title">股票分析</h1>
+  </div>
+</header>
+<div class="hd-ext">
+  <div class="hd-tools">
     <div class="fs" role="group" aria-label="字體大小"><span class="t">字體</span><button data-fs="s" aria-label="小">小</button><button data-fs="m" aria-label="標準">中</button><button data-fs="l" aria-label="大">大</button><button data-fs="xl" aria-label="特大">特</button></div>
   </div>
   <div class="hd-sub" id="sub">載入中…</div>
   <div class="mkt" id="mkt"></div>
-</header>
+</div>
 <main id="main"><div class="empty">載入中…</div></main>
 <footer>
   資料來源：臺灣證券交易所、證券櫃檯買賣中心公開資訊，依<a href="https://data.gov.tw/license" target="_blank" rel="noopener">政府資料開放授權條款－第 1 版</a>使用；每個交易日收盤後更新，非即時報價。<br>
   判斷由 Claude 依公開資料與技術指標做出，僅供參考，不構成投資建議；投資有風險，請自行判斷並控制部位。
 </footer>
 <div class="toast" id="toast" hidden></div>
-<script src="app.js?v=1.1.0"></script>
+<script src="analysis.js?v=1.2.0"></script>
+<script src="app.js?v=1.2.0"></script>
 </body>
 </html>

@@ -14,6 +14,7 @@ Claude 的判斷另外寫在 data/advice.json（不由這支程式產生）。
 """
 import json
 import os
+import re
 import sys
 import time
 import urllib.request
@@ -209,48 +210,72 @@ def fetch_index_bars(today):
     return res
 
 
+_INST_DAY = {}
+
+
+def fetch_inst_day(d):
+    """一天的全市場三大法人：(上市 {代號: [外資, 投信, 自營商, 合計]}, 上櫃 {...})（單位：股）。
+    資料還沒公布或查詢失敗時該市場回傳 None，呼叫端下次再補，避免記成 0。"""
+    if d in _INST_DAY:
+        return _INST_DAY[d]
+    dd = date.fromisoformat(d)
+    tw = tp = None
+    j = get_json(f"https://www.twse.com.tw/rwd/zh/fund/T86?date={dd:%Y%m%d}&selectType=ALLBUT0999&response=json", tries=3, required=False) or {}
+    if j.get("stat") == "OK" and j.get("data"):
+        tw = {}
+        for r in j["data"]:
+            f = (num(r[4]) or 0) + (num(r[7]) or 0)
+            tw[r[0].strip()] = [int(f), int(num(r[10]) or 0), int(num(r[11]) or 0), int(num(r[18]) or 0)]
+    j = get_json(f"https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date={dd:%Y/%m/%d}&response=json", required=False) or {}
+    tables = j.get("tables") or []
+    if tables and tables[0].get("data"):
+        tp = {r[0].strip(): [int(num(r[10]) or 0), int(num(r[13]) or 0), int(num(r[22]) or 0), int(num(r[23]) or 0)]
+              for r in tables[0]["data"]}
+    _INST_DAY[d] = (tw, tp)
+    return tw, tp
+
+
 def update_inst(codes, markets, trading_days):
-    """三大法人：{日期: {代號: [外資, 投信, 自營商, 合計]}}（單位：股）"""
+    """觀察清單的三大法人：{日期: {代號: [外資, 投信, 自營商, 合計]}}（單位：股），保留 30 個交易日"""
     path = os.path.join(HIST, "_inst.json")
     cache = load(path, {})
     days = trading_days[-INST_DAYS:]
-    if len(cache) < 5:  # 第一次只補最近 12 天，之後每天累積到 30 天，避免一次查太多被封鎖
-        days_fetch = days[-12:]
-    else:
-        days_fetch = days
+    days_fetch = days[-12:] if len(cache) < 5 else days  # 第一次只補最近 12 天，避免一次查太多被封鎖
     for d in days_fetch:
         have = cache.get(d, {})
-        need_twse = any(markets[c] == "twse" and c not in have for c in codes)
-        need_tpex = any(markets[c] == "tpex" and c not in have for c in codes)
-        if d in cache and not (need_twse or need_tpex):
+        if d in cache and all(c in have for c in codes):
             continue
-        dd = date.fromisoformat(d)
+        tw, tp = fetch_inst_day(d)
+        need_tw = any(markets[c] == "twse" for c in codes)
+        need_tp = any(markets[c] == "tpex" for c in codes)
+        if (need_tw and tw is None) or (need_tp and tp is None):
+            continue  # 這天沒抓齊，下次再補
         row = dict(have)
-        ok = True
-        if need_twse or d not in cache:
-            j = get_json(f"https://www.twse.com.tw/rwd/zh/fund/T86?date={dd:%Y%m%d}&selectType=ALLBUT0999&response=json", tries=3, required=False)
-            j = j or {}
-            # 當天資料約 15:00 後才公布；還沒公布（或查詢失敗）就不存，下次再補，避免記成 0
-            ok = ok and j.get("stat") == "OK" and bool(j.get("data"))
-            for r in (j.get("data") or []) if j.get("stat") == "OK" else []:
-                c = r[0].strip()
-                if c in codes:
-                    f = (num(r[4]) or 0) + (num(r[7]) or 0)
-                    row[c] = [int(f), int(num(r[10]) or 0), int(num(r[11]) or 0), int(num(r[18]) or 0)]
-        if need_tpex or d not in cache:
-            j = get_json(f"https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date={dd:%Y/%m/%d}&response=json", required=False)
-            tables = (j or {}).get("tables") or []
-            ok = ok and bool(tables and tables[0].get("data"))
-            for r in (tables[0].get("data", []) if tables else []):
-                c = r[0].strip()
-                if c in codes:
-                    row[c] = [int(num(r[10]) or 0), int(num(r[13]) or 0), int(num(r[22]) or 0), int(num(r[23]) or 0)]
-        if not ok:  # 這天沒抓齊，下次再補
-            continue
-        for c in codes:  # 當天沒有買賣的股票記 0，避免重複查詢
-            row.setdefault(c, [0, 0, 0, 0])
+        for c in codes:
+            src = tw if markets[c] == "twse" else tp
+            row[c] = (src or {}).get(c, [0, 0, 0, 0])  # 當天沒有法人買賣記 0
         cache[d] = row
         save(path, cache)
+    cache = {d: cache[d] for d in sorted(cache) if d in days}
+    save(path, cache)
+    return cache
+
+
+STOCK_CODE = re.compile(r"^(\d{4}|00\d{2,4}[A-Z]?)$")  # 一般股票與 ETF（排除權證等）
+
+
+def update_inst_all(trading_days, n=5):
+    """全市場近 n 個交易日的三大法人，給 App 的「查詢任一股票」用"""
+    path = os.path.join(HIST, "_inst_all.json")
+    cache = load(path, {})
+    days = trading_days[-n:]
+    for d in days:
+        if d in cache:
+            continue
+        tw, tp = fetch_inst_day(d)
+        if tw is None or tp is None:
+            continue
+        cache[d] = {c: v for c, v in {**tp, **tw}.items() if STOCK_CODE.match(c)}
     cache = {d: cache[d] for d in sorted(cache) if d in days}
     save(path, cache)
     return cache
@@ -292,27 +317,69 @@ def fetch_revenue():
     return out
 
 
+QUOTES = {}  # 代號 → 當日行情（全市場），也用來判斷上市／上櫃
+
+
+def load_quotes():
+    try:
+        for r in get_json("https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL"):
+            QUOTES[r["Code"].strip()] = {"m": "twse", "n": r["Name"].strip(), "date": r.get("Date"),
+                                        "c": num(r.get("ClosingPrice")), "chg": num(r.get("Change")),
+                                        "v": num(r.get("TradeVolume"))}
+    except RuntimeError:
+        pass
+    try:
+        for r in get_json("https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes"):
+            c = r["SecuritiesCompanyCode"].strip()
+            if c in QUOTES:
+                continue
+            QUOTES[c] = {"m": "tpex", "n": r["CompanyName"].strip(), "date": r.get("Date"),
+                         "c": num(r.get("Close")), "chg": num(r.get("Change")), "v": num(r.get("TradingShares"))}
+    except RuntimeError:
+        pass
+
+
 def resolve_markets(watch):
     """沒指定 market 的股票，用當日全市場行情判斷上市或上櫃，順便補名稱"""
-    twse, tpex = {}, {}
-    try:
-        twse = {r["Code"]: r["Name"] for r in get_json("https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL")}
-    except RuntimeError:
-        pass
-    try:
-        tpex = {r["SecuritiesCompanyCode"]: r["CompanyName"] for r in get_json("https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes")}
-    except RuntimeError:
-        pass
     for s in watch:
         c = s["code"]
-        if c in twse:
-            s["market"], s["name"] = "twse", twse[c].strip()
-        elif c in tpex:
-            s["market"], s["name"] = "tpex", tpex[c].strip()
+        q = QUOTES.get(c)
+        if q:
+            s["market"], s["name"] = q["m"], q["n"]
         elif "market" not in s:
             h = load(os.path.join(HIST, f"{c}.json"), {})
             s["market"] = h.get("market", "twse")
+            s.setdefault("name", c)
     return watch
+
+
+def build_market(inst_all, val, rev):
+    """全市場快照 data/market.json：給 App 搜尋與即時分析用（名稱、收盤、本益比、營收、近 5 日法人）"""
+    days = sorted(inst_all)
+    rows = []
+    for c in sorted(QUOTES):
+        if not STOCK_CODE.match(c):
+            continue
+        q, v, r = QUOTES[c], val.get(c, {}), rev.get(c, {})
+        f5 = t5 = d5 = 0
+        for d in days:
+            x = inst_all[d].get(c)
+            if x:
+                f5, t5, d5 = f5 + x[0], t5 + x[1], d5 + x[2]
+        prev = (q["c"] - q["chg"]) if q["c"] is not None and q["chg"] is not None else None
+        pct = round((q["c"] / prev - 1) * 100, 2) if prev else None
+        rows.append([c, q["n"], 1 if q["m"] == "tpex" else 0, q["c"], q["chg"], pct, int(q["v"] or 0),
+                     v.get("pe"), v.get("pb"), v.get("yield"),
+                     r.get("month"), r2(r.get("yoy"), 1), r2(r.get("mom"), 1), r2(r.get("cumYoy"), 1), r.get("industry"),
+                     f5, t5, d5])
+    qd = {m: next((QUOTES[c]["date"] for c in QUOTES if QUOTES[c]["m"] == m and QUOTES[c]["date"]), None) for m in ("twse", "tpex")}
+    out = {"quoteDate": {k: (roc_to_iso(f"{v[:-4]}/{v[-4:-2]}/{v[-2:]}") if v and len(v) == 7 else v) for k, v in qd.items()},
+           "instDays": days,
+           "fields": ["code", "name", "otc", "close", "chg", "pct", "vol", "pe", "pb", "yield",
+                      "revMonth", "revYoy", "revMom", "revCumYoy", "industry", "f5", "t5", "d5"],
+           "rows": rows}
+    save(os.path.join(HERE, "market.json"), out)
+    print("全市場快照：", len(rows), "檔")
 
 
 # ---------------------------------------------------------------- 指標
@@ -562,7 +629,9 @@ def analyze(s, raw, inst, val, rev, market_trend):
         elif y < -20:
             add(-1, f"{rv['month']} 營收年減 {-y:.0f}%")
     pe = vv.get("pe")
-    if pe is None or pe == 0:
+    if s["code"].startswith("00"):  # ETF 沒有本益比，不評
+        pass
+    elif pe is None or pe == 0:
         add(-1, "近四季未獲利（無本益比）")
     elif pe < 12:
         add(1, f"本益比 {pe:.1f} 偏低")
@@ -597,7 +666,7 @@ def analyze(s, raw, inst, val, rev, market_trend):
     else:
         trig = m20 if m20 is not None else last + a
         buy_lo, buy_hi = trig, trig + a
-        plan = f"先觀望，收盤站回月線 {rp(trig)} 再考慮進場"
+        plan = f"先觀望，收盤站回月線 {rp(trig):g} 再考慮進場"
     stop = min(lo10, buy_lo) - 0.5 * a
     stop = max(stop, buy_lo - 3 * a)
     t1 = hi20 if hi20 > last + a else last + 3 * a
@@ -648,6 +717,7 @@ def main():
     today = datetime.now(TW).date()
     os.makedirs(HIST, exist_ok=True)
     wl = load(os.path.join(HERE, "watchlist.json"), {"stocks": []})
+    load_quotes()
     watch = resolve_markets([dict(s) for s in wl["stocks"]])
     print("觀察清單：", ", ".join(f"{s['code']} {s['name']}({s['market']})" for s in watch))
 
@@ -658,8 +728,11 @@ def main():
     codes = [s["code"] for s in watch]
     markets = {s["code"]: s["market"] for s in watch}
     inst = update_inst(set(codes), markets, trading_days)
+    inst_all = update_inst_all(trading_days)
     val = fetch_valuation()
     rev = fetch_revenue()
+    if QUOTES:
+        build_market(inst_all, val, rev)
 
     stocks = []
     for s in watch:

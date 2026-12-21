@@ -1,12 +1,13 @@
 // 股票分析 PWA
-const VERSION = "1.1.0";
+const VERSION = "1.2.0";
+const REPO = "d9003204-max/tw-stock";
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const KIND = { buy: "b-buy", hold: "b-hold", wait: "b-wait", sell: "b-sell" };
 const ACTION_KIND = { "買進": "buy", "分批買進": "buy", "加碼": "buy", "續抱": "hold", "持有": "hold", "觀望": "wait", "等待": "wait", "減碼": "sell", "賣出": "sell", "停損": "sell" };
 const SIGNAL_KIND = { "偏多": "buy", "中性偏多": "hold", "中性": "wait", "中性偏空": "wait", "偏空": "sell" };
 
-let DATA = null, ADV = null, cur = null, range = 90;
+let DATA = null, ADV = null, MKT = null, cur = null, range = 90;
 const holds = load("st_hold", {});
 
 function load(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } }
@@ -38,7 +39,7 @@ function setupFont() {
 async function init() {
   setupFont();
   try {
-    [DATA, ADV] = await Promise.all([getJSON("data/stocks.json"), getJSON("data/advice.json").catch(() => null)]);
+    [DATA, ADV, MKT] = await Promise.all([getJSON("data/stocks.json"), getJSON("data/advice.json").catch(() => null), getJSON("data/market.json").then(indexMarket).catch(() => null)]);
   } catch (e) {
     $("#main").innerHTML = `<div class="empty">資料載入失敗，請檢查網路後重新整理。</div>`;
     $("#sub").textContent = "";
@@ -55,9 +56,159 @@ function go(code) { history.pushState(null, "", code ? "?s=" + code : location.p
 function route() {
   const code = new URLSearchParams(location.search).get("s");
   const s = code && DATA.stocks.find(x => x.code === code);
-  if (s) renderDetail(s); else renderList();
+  if (s) renderDetail(s);
+  else if (code && MKT?.map[code]) renderLive(code);
+  else renderList();
   scrollTo(0, 0);
 }
+
+// ---------------------------------------------------------------- 搜尋任一股票
+function indexMarket(m) {
+  const f = m.fields, map = {};
+  for (const r of m.rows) { const o = {}; f.forEach((k, i) => o[k] = r[i]); o.market = o.otc ? "tpex" : "twse"; map[o.code] = o; }
+  return { ...m, map, list: Object.values(map) };
+}
+const inWatch = code => DATA.stocks.some(x => x.code === code);
+function searchStocks(q) {
+  q = q.trim().toUpperCase(); if (!q || !MKT) return [];
+  const rank = o => (o.code === q ? 0 : o.name.toUpperCase() === q ? 1 : o.code.startsWith(q) ? 2 : o.name.toUpperCase().startsWith(q) ? 3 : 4) - (inWatch(o.code) ? 0.5 : 0);
+  return MKT.list.filter(o => o.code.startsWith(q) || o.name.toUpperCase().includes(q))
+    .sort((a, b) => rank(a) - rank(b) || a.code.localeCompare(b.code)).slice(0, 8);
+}
+function pushRecent(code) { const r = load("st_recent", []).filter(c => c !== code); r.unshift(code); store("st_recent", r.slice(0, 8)); }
+
+function searchCard() {
+  const recent = load("st_recent", []).filter(c => MKT?.map[c]);
+  return `<div class="card pad search">
+    <h2>查詢任一股票 <small>輸入代號或名稱</small></h2>
+    <div class="sbox"><input id="q" type="search" inputmode="search" autocomplete="off" enterkeyhint="search" placeholder="例如 2330 或 台積電" aria-label="股票代號或名稱"${MKT ? "" : " disabled"}></div>
+    <div id="sugg" class="sugg" role="listbox" hidden></div>
+    ${recent.length ? `<div class="chips"><span class="note">最近查詢</span>${recent.map(c => `<button class="chip" data-code="${c}">${esc(MKT.map[c].name)} ${c}</button>`).join("")}</div>` : ""}
+    ${MKT ? "" : `<p class="note">全市場資料載入失敗，請稍後重新整理。</p>`}
+  </div>`;
+}
+function bindSearch() {
+  const q = $("#q"), box = $("#sugg"); if (!q) return;
+  let hits = [];
+  const draw = () => {
+    hits = searchStocks(q.value);
+    box.hidden = !q.value.trim();
+    box.innerHTML = hits.length ? hits.map(o => `<button class="sg" data-code="${o.code}" role="option"><b>${esc(o.name)}</b> <span class="num">${o.code}</span><small>${o.market === "tpex" ? "上櫃" : "上市"}${inWatch(o.code) ? "・觀察清單" : ""}</small><span class="num ${cls(o.chg)}">${o.close != null ? px(o.close) : "—"}</span></button>`).join("")
+      : `<div class="note" style="padding:.5rem .25rem">找不到「${esc(q.value.trim())}」，請確認代號或名稱。</div>`;
+    box.querySelectorAll(".sg").forEach(b => b.onclick = () => openStock(b.dataset.code));
+  };
+  q.addEventListener("input", draw);
+  q.addEventListener("keydown", e => { if (e.key === "Enter" && (hits = searchStocks(q.value)).length) { e.preventDefault(); openStock(hits[0].code); } });
+  document.querySelectorAll(".chip").forEach(b => b.onclick = () => openStock(b.dataset.code));
+}
+function openStock(code) { pushRecent(code); go(code); }
+
+// 上市股票：瀏覽器直接向證交所抓日K（證交所允許跨站讀取），快取在手機裡
+async function twseMonth(code, ym) {
+  const url = `https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY?date=${ym}01&stockNo=${code}&response=json`;
+  for (let i = 0; i < 2; i++) {
+    try {
+      const r = await fetch(url, { cache: "no-store" });
+      if (r.ok) {
+        const j = await r.json(), out = [];
+        if (j.stat !== "OK") return out;
+        const n = x => { x = String(x ?? "").replace(/[,+Xx]/g, "").trim(); return x === "" || /^-+$/.test(x) || isNaN(+x) ? null : +x; };
+        for (const row of j.data || []) {
+          const c = n(row[6]); if (c == null) continue;
+          const [y, m, d] = row[0].split("/");
+          out.push([`${+y + 1911}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`, n(row[3]) ?? c, n(row[4]) ?? c, n(row[5]) ?? c, c, n(row[1]) || 0, n(row[7])]);
+        }
+        return out;
+      }
+    } catch (e) { /* 被暫時限制或網路中斷，稍後重試 */ }
+    await new Promise(r => setTimeout(r, 4000));
+  }
+  return null;
+}
+async function twseHistory(code, onStep) {
+  const key = "st_h_" + code, c = load(key, { bars: [], done: [] });
+  const now = new Date(Date.now() + 8 * 3600e3), months = [];
+  for (let i = 7; i >= 0; i--) { const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1)); months.push(`${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, "0")}`); }
+  const fresh = months.slice(-2), todo = months.filter(m => !c.done.includes(m) || fresh.includes(m));
+  const bars = Object.fromEntries(c.bars.map(b => [b[0], b]));
+  let k = 0, failed = 0;
+  for (const m of todo) {
+    onStep?.(++k, todo.length);
+    if (k > 1) await new Promise(r => setTimeout(r, 1300));  // 證交所對頻繁查詢會暫時封鎖，查慢一點
+    const got = await twseMonth(code, m);
+    if (got === null) { failed++; continue; }
+    got.forEach(b => bars[b[0]] = b);
+    if (m !== months.at(-1) && !c.done.includes(m)) c.done.push(m);  // 本月還會變動，不標記完成
+  }
+  const out = Object.keys(bars).sort().filter(d => d >= `${months[0].slice(0, 4)}-${months[0].slice(4)}-01`).map(d => bars[d]);
+  try {
+    store(key, { bars: out, done: c.done.filter(m => months.includes(m)), at: Date.now() });
+    const keys = Object.keys(localStorage).filter(x => x.startsWith("st_h_"));  // 最多快取 15 檔
+    if (keys.length > 15) keys.map(x => [x, load(x, {}).at || 0]).sort((a, b) => a[1] - b[1]).slice(0, keys.length - 15).forEach(([x]) => localStorage.removeItem(x));
+  } catch (e) { /* 空間不足就不快取 */ }
+  return { bars: out, failed };
+}
+
+async function renderLive(code) {
+  const o = MKT.map[code];
+  cur = null;
+  $("#title").textContent = `${o.name} ${code}`;
+  $("#back").hidden = false;
+  $("#sub").innerHTML = `<span class="num ${cls(o.chg)}" style="font-size:1.05rem;font-weight:700">${px(o.close)} ${sgn(o.chg, o.close < 100 ? 2 : 1)}（${sgn(o.pct)}%）</span> · ${md(MKT.quoteDate?.[o.market])} 收盤 · ${esc(o.industry || (o.market === "tpex" ? "上櫃" : "上市"))}`;
+  const fund = { pe: o.pe, pb: o.pb, yield: o.yield, revMonth: o.revMonth, revYoy: o.revYoy, revMom: o.revMom, revCumYoy: o.revCumYoy, industry: o.industry };
+  const inst = MKT.instDays?.length ? { f5: o.f5, t5: o.t5, d5: o.d5 } : null;
+  if (o.market === "tpex") return renderBasic(o, fund, inst);
+  $("#main").innerHTML = `<div class="card pad"><h2>正在分析 ${esc(o.name)}…</h2><p class="note" id="prog">向證交所下載近 8 個月日K（為避免被限制，每次間隔約 1 秒）</p><div class="bar"><i id="pbar" style="width:5%"></i></div></div>`;
+  const { bars, failed } = await twseHistory(code, (k, n) => { const p = $("#prog"), b = $("#pbar"); if (p) p.textContent = `向證交所下載日K：第 ${k}／${n} 個月`; if (b) b.style.width = (k / n * 100) + "%"; });
+  if (new URLSearchParams(location.search).get("s") !== code) return;  // 使用者已離開
+  if (bars.length < 30) {
+    $("#main").innerHTML = `<div class="card pad"><h2>暫時無法取得 ${esc(o.name)} 的歷史股價</h2><p>證交所可能暫時限制了查詢次數，請過 1～2 分鐘再試。</p><button class="btn" id="retry">再試一次</button></div>` + requestCard(o, true);
+    $("#retry").onclick = () => renderLive(code); bindRequest(); return;
+  }
+  const s = StockAnalysis.analyze({ code, name: o.name, market: "twse" }, bars, inst, fund, DATA.market);
+  if (failed) s.warnings.unshift(`有 ${failed} 個月的資料暫時下載失敗，指標可能不完整；稍後重新打開會再補抓`);
+  renderDetail(s);
+}
+
+function renderBasic(o, fund, inst) {
+  const F = fund;
+  $("#main").innerHTML = `
+    <div class="card pad verdict v-wait">
+      <h2>上櫃股票：目前只有基本資料</h2>
+      <p>櫃買中心不開放手機直接下載歷史股價，所以沒辦法在 App 裡即時算技術指標和走勢圖。</p>
+      <p class="note" style="color:var(--ink)">按下面的「請 Claude 分析」，下一個交易日傍晚會把它加入觀察清單，之後每天都有走勢圖、參考價位和 Claude 的判斷。</p>
+    </div>
+    ${requestCard(o, true)}
+    <div class="card pad"><h2>今日行情</h2><div class="kv">
+      <div><span>收盤</span><b class="num ${cls(o.chg)}">${px(o.close)}</b></div>
+      <div><span>漲跌</span><b class="num ${cls(o.chg)}">${sgn(o.chg, o.close < 100 ? 2 : 1)}（${sgn(o.pct)}%）</b></div>
+      <div><span>成交量</span><b class="num">${fmt(Math.round(o.vol / 1000), 0)} 張</b></div>
+    </div></div>
+    ${inst ? `<div class="card pad"><h2>三大法人 <small>近 ${MKT.instDays.length} 個交易日合計，單位：張</small></h2><div class="kv">
+      <div><span>外資</span><b class="num ${cls(o.f5)}">${lots(o.f5)}</b></div>
+      <div><span>投信</span><b class="num ${cls(o.t5)}">${lots(o.t5)}</b></div>
+      <div><span>自營商</span><b class="num ${cls(o.d5)}">${lots(o.d5)}</b></div></div></div>` : ""}
+    ${fundCard(F)}`;
+  bindRequest();
+}
+
+function issueUrl(kind, o) {
+  const title = `${kind} ${o.code} ${o.name}`;
+  const body = kind === "分析"
+    ? `請 Claude 分析這檔股票，並加入觀察清單。\n\n（由股票分析 App 送出；每個交易日 17:53 處理，處理完會在這裡回覆並關閉。）`
+    : `請把這檔股票從觀察清單移除。\n\n（由股票分析 App 送出；每個交易日 17:53 處理。）`;
+  return `https://github.com/${REPO}/issues/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
+}
+function requestCard(o, show) {
+  if (!show) return "";
+  return `<div class="card pad req">
+    <h2>想要 Claude 的判斷？</h2>
+    <p class="note" style="color:var(--ink)">按下去會開啟 GitHub 的申請頁（需要登入 GitHub），按「Submit new issue」送出即可。每個交易日 17:53 我會把它加入觀察清單，寫好何時買、何時賣、停損價，之後每天更新。</p>
+    <a class="btn" href="${issueUrl("分析", o)}" target="_blank" rel="noopener">請 Claude 分析 ${esc(o.name)}</a>
+    <p class="note" style="margin:.5rem 0 0">申請內容會公開在 GitHub 上（這個 repo 是公開的）。</p>
+  </div>`;
+}
+function bindRequest() {}
 
 function advOf(code) { return ADV?.stocks?.[code]; }
 function kindOf(s) {
@@ -96,7 +247,7 @@ function renderList() {
   const ov = ADV?.overview?.length ? `<div class="card pad overview"><h2>Claude 今日總評 <small>${md(ADV.dataDate || ADV.date)} 收盤後</small></h2>${ADV.overview.map(p => `<p>${esc(p)}</p>`).join("")}</div>` : "";
   const order = { buy: 0, hold: 1, wait: 2, sell: 3 };
   const list = [...DATA.stocks].sort((a, b) => (holds[b.code]?.lots ? 1 : 0) - (holds[a.code]?.lots ? 1 : 0) || order[kindOf(a)] - order[kindOf(b)] || b.score - a.score);
-  $("#main").innerHTML = ov + list.map(s => {
+  $("#main").innerHTML = searchCard() + ov + list.map(s => {
     const a = advOf(s.code), k = kindOf(s);
     const label = a?.action || s.signal;
     const pos = Math.max(0, Math.min(100, 50 + s.score / 12 * 50));
@@ -112,6 +263,7 @@ function renderList() {
     </div>`;
   }).join("");
   document.querySelectorAll(".row").forEach(b => b.onclick = () => go(b.dataset.code));
+  bindSearch();
 }
 
 function holdAdvice(s, a) {
@@ -148,7 +300,7 @@ function renderDetail(s) {
         ${a.invalidate ? `<dt>看法改變</dt><dd>${esc(a.invalidate)}</dd>` : ""}
       </dl>
       ${holdAdvice(s, a)}
-    </div>` : `<div class="card pad verdict v-${k}"><h2>Claude 的判斷</h2><p class="note">這檔還沒有判斷，下次收盤後更新時會補上。以下為程式依指標的評分。</p>${holdAdvice(s, null)}</div>`;
+    </div>` : s.live ? liveVerdict(s, k) : `<div class="card pad verdict v-${k}"><h2>Claude 的判斷</h2><p class="note">這檔還沒有判斷，下次收盤後更新時會補上。以下為程式依指標的評分。</p>${holdAdvice(s, null)}</div>`;
 
   const warns = s.warnings?.length ? `<div class="card pad"><h2>⚠️ 注意</h2>${s.warnings.map(w => `<div class="warn">${esc(w)}</div>`).join("")}</div>` : "";
 
@@ -215,33 +367,24 @@ function renderDetail(s) {
     </div>`;
 
   const inst = s.inst.series.slice(-10).reverse();
+  const instNote = s.inst.noData ? `<p class="note">法人資料暫時沒有。</p>` : s.live ? `<p class="note" style="margin:0">近 5 個交易日合計；每日明細要加入觀察清單後才有。</p>` : "";
   const instCard = `
     <div class="card pad">
       <h2>三大法人 <small>單位：張</small></h2>
-      <div class="kv" style="margin-bottom:10px">
+      ${s.inst.noData ? "" : `<div class="kv" style="margin-bottom:10px">
         <div><span>外資 近 5 日</span><b class="num ${cls(s.inst.f5)}">${lots(s.inst.f5)}</b></div>
         <div><span>投信 近 5 日</span><b class="num ${cls(s.inst.t5)}">${lots(s.inst.t5)}</b></div>
         <div><span>自營商 近 5 日</span><b class="num ${cls(s.inst.d5)}">${lots(s.inst.d5)}</b></div>
-      </div>
-      <div class="tbl"><table class="inst num"><tr><th>日期</th><th>外資</th><th>投信</th><th>自營商</th><th>合計</th></tr>
-      ${inst.map(r => `<tr><td>${md(r[0])}</td>${r.slice(1).map(x => `<td class="${cls(x)}">${Math.round(x / 1000).toLocaleString("zh-TW")}</td>`).join("")}</tr>`).join("")}</table></div>
+      </div>`}
+      ${instNote}${inst.length ? `<div class="tbl"><table class="inst num"><tr><th>日期</th><th>外資</th><th>投信</th><th>自營商</th><th>合計</th></tr>
+      ${inst.map(r => `<tr><td>${md(r[0])}</td>${r.slice(1).map(x => `<td class="${cls(x)}">${Math.round(x / 1000).toLocaleString("zh-TW")}</td>`).join("")}</tr>`).join("")}</table></div>` : ""}
     </div>`;
 
-  const fund = `
-    <div class="card pad">
-      <h2>基本面</h2>
-      <div class="kv">
-        <div><span>本益比</span><b class="num">${F.pe ? fmt(F.pe, 1) : "虧損／無"}</b></div>
-        <div><span>股價淨值比</span><b class="num">${fmt(F.pb, 2)}</b></div>
-        <div><span>殖利率</span><b class="num">${F.yield != null ? fmt(F.yield, 2) + "%" : "—"}</b></div>
-        <div><span>${F.revMonth ? esc(F.revMonth) + " 營收年增" : "月營收年增"}</span><b class="num ${cls(F.revYoy)}">${sgn(F.revYoy, 1)}%</b></div>
-        <div><span>營收月增</span><b class="num ${cls(F.revMom)}">${sgn(F.revMom, 1)}%</b></div>
-        <div><span>今年累計年增</span><b class="num ${cls(F.revCumYoy)}">${sgn(F.revCumYoy, 1)}%</b></div>
-      </div>
-      ${F.revNote ? `<p class="note" style="margin:8px 0 0">公司說明：${esc(F.revNote)}</p>` : ""}
-    </div>`;
+  const fund = fundCard(F);
 
-  $("#main").innerHTML = verdict + warns + chart + lv + holdCard + score + tech + instCard + fund;
+  const tail = s.live ? requestCard({ code: s.code, name: s.name }, true)
+    : `<p class="note" style="text-align:center;margin:.5rem 0 1rem">不想再追蹤這檔？<a href="${issueUrl("移除", s)}" target="_blank" rel="noopener">申請從觀察清單移除</a></p>`;
+  $("#main").innerHTML = verdict + warns + chart + lv + holdCard + score + tech + instCard + fund + tail;
   drawChart();
   document.querySelectorAll(".seg button").forEach(b => b.onclick = () => { range = +b.dataset.r; document.querySelectorAll(".seg button").forEach(x => x.classList.toggle("on", x === b)); drawChart(); });
   $("#hsave").onclick = () => {
@@ -308,3 +451,39 @@ function drawChart() {
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 init();
+
+function fundCard(F) {
+  return `
+    <div class="card pad">
+      <h2>基本面</h2>
+      <div class="kv">
+        <div><span>本益比</span><b class="num">${F.pe ? fmt(F.pe, 1) : "虧損／無"}</b></div>
+        <div><span>股價淨值比</span><b class="num">${fmt(F.pb, 2)}</b></div>
+        <div><span>殖利率</span><b class="num">${F.yield != null ? fmt(F.yield, 2) + "%" : "—"}</b></div>
+        <div><span>${F.revMonth ? esc(F.revMonth) + " 營收年增" : "月營收年增"}</span><b class="num ${cls(F.revYoy)}">${sgn(F.revYoy, 1)}%</b></div>
+        <div><span>營收月增</span><b class="num ${cls(F.revMom)}">${sgn(F.revMom, 1)}%</b></div>
+        <div><span>今年累計年增</span><b class="num ${cls(F.revCumYoy)}">${sgn(F.revCumYoy, 1)}%</b></div>
+      </div>
+      ${F.revNote ? `<p class="note" style="margin:8px 0 0">公司說明：${esc(F.revNote)}</p>` : ""}
+    </div>`;
+}
+
+// 觀察清單以外的股票：程式依指標給的建議（不是 Claude 的判斷）
+function liveVerdict(s, k) {
+  const L = s.levels, sig = s.signal;
+  const act = { "偏多": "可分批買進", "中性偏多": "可小量分批", "中性": "觀望", "中性偏空": "觀望，不追", "偏空": "避開／減碼" }[sig];
+  const kind = SIGNAL_KIND[sig];
+  const why = s.reasons.filter(r => r.pts).sort((a, b) => Math.abs(b.pts) - Math.abs(a.pts)).slice(0, 3).map(r => r.text).join("；");
+  return `<div class="card pad verdict v-${kind}">
+    <h2>程式即時分析 <small>${md(s.last.date)} 收盤・不是 Claude 的判斷</small></h2>
+    <p class="act ${kind === "buy" ? "up" : kind === "sell" ? "down" : ""}">${act}<span class="badge ${KIND[kind]}" style="margin-left:.5rem;vertical-align:middle">${esc(sig)} ${sgn(s.score, 0)}</span></p>
+    <p>${esc(L.plan)}。主要依據：${esc(why || "訊號不明確")}。</p>
+    <dl class="plan">
+      <dt>參考買點</dt><dd>${px(L.buyLo)} – ${px(L.buyHi)}</dd>
+      <dt>停損</dt><dd>收盤跌破 ${px(L.stop)}</dd>
+      <dt>停利</dt><dd>${px(L.target1)} 先賣一部分，再用 ${px(L.trail)} 移動停利</dd>
+    </dl>
+    <p class="note" style="margin:.4rem 0 0">這是公式算出來的，沒有考慮新聞、產業前景與公司狀況。要 Claude 綜合判斷，請按頁面最下面的「請 Claude 分析」。</p>
+    ${holdAdvice(s, null)}
+  </div>`;
+}
