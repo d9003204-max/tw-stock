@@ -1,5 +1,5 @@
 // 股票分析 PWA
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const KIND = { buy: "b-buy", hold: "b-hold", wait: "b-wait", sell: "b-sell" };
@@ -25,7 +25,18 @@ async function getJSON(u) {
   return r.json();
 }
 
+function setupFont() {
+  const btns = document.querySelectorAll(".fs button");
+  const apply = fs => {
+    if (fs === "m") delete document.documentElement.dataset.fs; else document.documentElement.dataset.fs = fs;
+    btns.forEach(b => b.classList.toggle("on", b.dataset.fs === fs));
+  };
+  apply(load("st_fs", "m"));
+  btns.forEach(b => b.onclick = () => { store("st_fs", b.dataset.fs); apply(b.dataset.fs); if (cur && $("#chart")) drawChart(); });
+}
+
 async function init() {
+  setupFont();
   try {
     [DATA, ADV] = await Promise.all([getJSON("data/stocks.json"), getJSON("data/advice.json").catch(() => null)]);
   } catch (e) {
@@ -35,6 +46,7 @@ async function init() {
   }
   renderMarket();
   window.addEventListener("popstate", route);
+  let rt; addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => cur && $("#chart") && drawChart(), 150); });
   $("#back").onclick = () => history.length > 1 ? history.back() : go("");
   route();
 }
@@ -59,7 +71,7 @@ function renderMarket() {
   const m = DATA.market || {};
   const one = (k, name) => {
     const x = m[k]; if (!x) return "";
-    return `<div>${name} · ${esc(x.state)}<b class="num">${fmt(x.close)} <span class="${cls(x.chg)}">${sgn(x.pct)}%</span></b></div>`;
+    return `<div>${name} · ${esc(x.state)}<b class="num">${fmt(x.close)} <span class="p ${cls(x.chg)}">${sgn(x.pct)}%</span></b></div>`;
   };
   $("#mkt").innerHTML = one("taiex", "加權指數") + one("otc", "櫃買指數");
 }
@@ -211,8 +223,8 @@ function renderDetail(s) {
         <div><span>投信 近 5 日</span><b class="num ${cls(s.inst.t5)}">${lots(s.inst.t5)}</b></div>
         <div><span>自營商 近 5 日</span><b class="num ${cls(s.inst.d5)}">${lots(s.inst.d5)}</b></div>
       </div>
-      <table class="inst num"><tr><th>日期</th><th>外資</th><th>投信</th><th>自營商</th><th>合計</th></tr>
-      ${inst.map(r => `<tr><td>${md(r[0])}</td>${r.slice(1).map(x => `<td class="${cls(x)}">${Math.round(x / 1000).toLocaleString("zh-TW")}</td>`).join("")}</tr>`).join("")}</table>
+      <div class="tbl"><table class="inst num"><tr><th>日期</th><th>外資</th><th>投信</th><th>自營商</th><th>合計</th></tr>
+      ${inst.map(r => `<tr><td>${md(r[0])}</td>${r.slice(1).map(x => `<td class="${cls(x)}">${Math.round(x / 1000).toLocaleString("zh-TW")}</td>`).join("")}</tr>`).join("")}</table></div>
     </div>`;
 
   const fund = `
@@ -245,7 +257,13 @@ function drawChart() {
   const s = cur, n = Math.min(range, s.bars.length);
   const bars = s.bars.slice(-n), off = s.bars.length - n;
   const ma = k => s.ma[k].slice(-n);
-  const W = 720, H = 340, padL = 6, padR = 54, top = 10, ph = 230, vTop = 256, vh = 70;
+  const box = $("#chart").clientWidth || 340;
+  const W = 720, k = W / box;                       // SVG 單位／螢幕像素
+  // 標籤跟著字體放大，但設上限，避免小螢幕上把圖擠扁
+  const fsz = Math.min(parseFloat(getComputedStyle(document.documentElement).fontSize), 18) * 0.72 * k;
+  const padL = 6, padR = Math.round(fsz * 4.4), top = Math.round(fsz * 0.8);
+  const ph = Math.round(Math.max(box * 0.62, 190) * k), vh = Math.round(Math.max(box * 0.16, 48) * k);
+  const vTop = top + ph + Math.round(fsz * 2), H = vTop + vh + Math.round(fsz * 1.4);
   const L = s.levels;
   let hi = Math.max(...bars.map(b => b[2])), lo = Math.min(...bars.map(b => b[3]));
   for (const v of [L.stop, L.target1]) if (v) { hi = Math.max(hi, v); lo = Math.min(lo, v); }
@@ -259,7 +277,14 @@ function drawChart() {
   // 買進區間
   if (L.buyLo && L.buyHi) g += `<rect x="${padL}" width="${W - padL - padR}" y="${y(Math.min(hi, L.buyHi))}" height="${Math.max(1, y(Math.max(lo, L.buyLo)) - y(Math.min(hi, L.buyHi)))}" fill="${SOFT}" opacity=".9"/>`;
   // 格線
-  for (let i = 0; i <= 4; i++) { const p = lo + (hi - lo) * i / 4; g += `<line x1="${padL}" x2="${W - padR}" y1="${y(p)}" y2="${y(p)}" stroke="${LINE}" stroke-width=".6"/><text x="${W - padR + 4}" y="${y(p) + 3}">${px(+p.toPrecision(4))}</text>`; }
+  // 格線數依空間決定；跟停損、停利標籤太近的價格標籤不畫
+  const marks = [L.stop, L.target1].filter(v => v && v >= lo && v <= hi).map(y);
+  const ng = Math.max(2, Math.min(4, Math.floor(ph / (fsz * 2.6))));
+  for (let i = 0; i <= ng; i++) {
+    const p = lo + (hi - lo) * i / ng, yy = y(p);
+    g += `<line x1="${padL}" x2="${W - padR}" y1="${yy}" y2="${yy}" stroke="${LINE}" stroke-width=".6"/>`;
+    if (yy > fsz * 0.6 && yy < top + ph && !marks.some(m => Math.abs(m - yy) < fsz * 1.15)) g += `<text x="${W - padR + 4}" y="${yy + fsz * 0.35}">${px(+p.toPrecision(4))}</text>`;
+  }
   // K 棒
   bars.forEach((b, i) => {
     const [, o, h, l, c, v] = b, col = c > o ? UP : c < o ? DN : css.getPropertyValue("--flat").trim();
@@ -273,12 +298,12 @@ function drawChart() {
   const line = (arr, col) => { let d = ""; arr.forEach((v, i) => { if (v != null) d += (d ? "L" : "M") + x(i).toFixed(1) + "," + y(v).toFixed(1); }); return `<path d="${d}" fill="none" stroke="${col}" stroke-width="1.4"/>`; };
   g += line(ma("5"), "#e0a100") + line(ma("20"), "#3b82f6") + line(ma("60"), "#a855f7");
   // 停損、停利
-  const hl = (v, col, t, dash) => v && v >= lo && v <= hi ? `<line x1="${padL}" x2="${W - padR}" y1="${y(v)}" y2="${y(v)}" stroke="${col}" stroke-width="1.2" ${dash ? 'stroke-dasharray="5 4"' : ""}/><text x="${W - padR + 4}" y="${y(v) + 3}" style="fill:${col};font-weight:700">${t}</text>` : "";
-  g += hl(L.stop, DN, "損 " + px(L.stop)) + hl(L.target1, UP, "利 " + px(L.target1), 1);
+  const hl = (v, col, t, dash, dy = 0) => v && v >= lo && v <= hi ? `<line x1="${padL}" x2="${W - padR}" y1="${y(v)}" y2="${y(v)}" stroke="${col}" stroke-width="1.2" ${dash ? 'stroke-dasharray="5 4"' : ""}/><text x="${W - padR + 4}" y="${y(v) + fsz * 0.35 + dy}" style="fill:${col};font-weight:700">${t}</text>` : "";
+  g += hl(L.stop, DN, "損 " + px(L.stop)) + hl(L.target1, UP, "利 " + px(L.target1), 1, L.stop && Math.abs(y(L.stop) - y(L.target1)) < fsz * 1.15 ? -fsz * 1.15 : 0);
   // 日期
-  [0, Math.floor(n / 2), n - 1].forEach(i => g += `<text x="${Math.min(W - padR - 30, Math.max(padL, x(i) - 14))}" y="${H - 2}">${md(bars[i][0])}</text>`);
-  g += `<text x="${padL}" y="${vTop - 2}">成交量</text>`;
-  $("#chart").innerHTML = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(s.name)} 日K線圖">${g}</svg>`;
+  [0, Math.floor(n / 2), n - 1].forEach((i, j) => g += `<text x="${x(i)}" y="${H - fsz * 0.25}" text-anchor="${["start", "middle", "end"][j]}">${md(bars[i][0])}</text>`);
+  g += `<text x="${padL}" y="${vTop - fsz * 0.3}">成交量</text>`;
+  $("#chart").innerHTML = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(s.name)} 日K線圖" style="font-size:${fsz.toFixed(1)}px">${g}</svg>`;
 }
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});

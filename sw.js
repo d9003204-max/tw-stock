@@ -1,7 +1,7 @@
 // 股票分析 Service Worker
 // - App 外殼：快取優先，背景更新
 // - data/*.json：一律先連網取最新，離線時才用上次的資料
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
 const CACHE = "stock-" + VERSION;
 const SHELL = ["./", "index.html", `app.js?v=${VERSION}`, "manifest.webmanifest", "icons/icon-180.png", "icons/icon-192.png"];
 
