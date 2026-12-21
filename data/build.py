@@ -229,8 +229,9 @@ def update_inst(codes, markets, trading_days):
         ok = True
         if need_twse or d not in cache:
             j = get_json(f"https://www.twse.com.tw/rwd/zh/fund/T86?date={dd:%Y%m%d}&selectType=ALLBUT0999&response=json", tries=3, required=False)
-            ok = ok and j is not None
             j = j or {}
+            # 當天資料約 15:00 後才公布；還沒公布（或查詢失敗）就不存，下次再補，避免記成 0
+            ok = ok and j.get("stat") == "OK" and bool(j.get("data"))
             for r in (j.get("data") or []) if j.get("stat") == "OK" else []:
                 c = r[0].strip()
                 if c in codes:
@@ -238,8 +239,8 @@ def update_inst(codes, markets, trading_days):
                     row[c] = [int(f), int(num(r[10]) or 0), int(num(r[11]) or 0), int(num(r[18]) or 0)]
         if need_tpex or d not in cache:
             j = get_json(f"https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date={dd:%Y/%m/%d}&response=json", required=False)
-            ok = ok and j is not None
             tables = (j or {}).get("tables") or []
+            ok = ok and bool(tables and tables[0].get("data"))
             for r in (tables[0].get("data", []) if tables else []):
                 c = r[0].strip()
                 if c in codes:
